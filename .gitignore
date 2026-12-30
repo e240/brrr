@@ -7,3 +7,5 @@ Cargo.lock
 
 # Local export output
 /exports/
+
+/dist/

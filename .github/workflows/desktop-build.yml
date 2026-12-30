@@ -1,0 +1,57 @@
+name: Package desktop app
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/model-export]
+    paths:
+      - 'src/**'
+      - Cargo.toml
+      - 'scripts/**'
+      - '.github/workflows/desktop-build.yml'
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install desktop development libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+      - name: Test
+        run: cargo test --all-targets
+      - name: Build macOS application
+        if: runner.os == 'macOS'
+        run: |
+          bash scripts/package-macos.sh
+          ditto -c -k --keepParent dist/BRRR.app dist/BRRR-macos.zip
+      - name: Build Linux and Windows executables
+        if: runner.os != 'macOS'
+        run: cargo build --release --bin brrr-app
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
+        run: tar -czf BRRR-linux.tar.gz -C target/release brrr-app
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: BRRR-macos
+          path: dist/BRRR-macos.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: BRRR-linux
+          path: BRRR-linux.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: BRRR-windows
+          path: target/release/brrr-app.exe
+          if-no-files-found: error

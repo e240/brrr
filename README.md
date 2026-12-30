@@ -2,9 +2,11 @@
 
 This is a viewer for Carmageddon resource files and models.
 
-To load all models:
+To open BRRR Asset Studio:
 
-    $ cargo run
+    $ cargo run --release
+
+The old all-car grid remains available with `cargo run -- --legacy-viewer`.
 
 ![Progress](https://dl.dropboxusercontent.com/s/8pgxmtmdl90090y/2017-09-08%20at%2019.06.png)
 
@@ -25,7 +27,7 @@ cargo run --release -- --export-dat /path/to/DATA/MODELS/EXAMPLE.DAT exports/mes
 - `--export-dat` reads every mesh in the supplied DAT, preserving geometry, UVs and material names but **not resolving external textures or actor placement**. This mode is useful for inspecting individual model files.
 - GLB is preferred: one binary file with actor nodes, transforms, shared meshes and embedded PNGs. OBJ bakes transforms into positions and writes an MTL and PNG sidecars next to the OBJ. In Blender use File > Import > glTF 2.0 or Wavefront OBJ.
 - Normal data is omitted intentionally because the old mesh parser overwrites shared normals; the importing application can calculate normals. Texture alpha follows the existing palette decoder, not a verified BRender transparency implementation. OBJ does not preserve the actor hierarchy or alpha semantics; GLB uses an approximate nonmetallic material, not original rendering effects. Actor-level material overrides, animation, damage state and tracks are not supported. Existing parser limitations still apply; exact transform semantics and appearance require testing with real local data. Output files may be overwritten.
-- Running without flags starts the existing viewer as before.
+- Running without flags starts Asset Studio; use `--legacy-viewer` for the old all-car grid.
 
 Synthetic exporter tests: `cargo test export::tests`.
 
@@ -74,3 +76,52 @@ a web server or network access.
 - Format reference: Dethrace's loading.c and displays.c; no engine code or assets copied.
 
 Run synthetic tests: `cargo test cockpit::tests`.
+
+
+## Native desktop application
+
+The default build includes a native Rust desktop UI (egui/eframe, OpenGL).
+There is no web server and no game asset download.
+
+```sh
+cargo build --release
+cargo run --release --bin brrr-app
+```
+
+On macOS, build a Finder-launchable, locally ad-hoc-signed app bundle:
+
+```sh
+bash scripts/package-macos.sh
+open dist/BRRR.app
+```
+
+The packaging script targets macOS 12 by default; compatibility with macOS 12
+and Apple Silicon must still be verified on a real machine. It is not notarized.
+On Windows launch `target/release/brrr-app.exe` (no console); on Linux run
+`target/release/brrr-app` from a file manager. Linux native dialogs require a
+working desktop portal; path entry is also available for the source folder.
+
+1. Click Open folder and select DATA (or its immediate parent).
+2. Choose Vehicles, Meshes, Cockpits or Sprites and select an entry.
+3. Orbit geometry with the mouse or select a sprite frame at integer zoom.
+4. Export using the right-side buttons. GLB/OBJ use save dialogs. PNG packages
+   use a parent directory and create a fresh subdirectory automatically.
+
+The geometry viewport is a responsive **untextured CPU preview**, with solid and
+wireframe modes; it is not the original renderer. Large meshes are sampled for
+preview only, while export uses full data. Cockpits are individual image layers,
+not yet a real-time composite. The GUI reports parser failures and keeps slow
+preview/export operations off the UI thread. The old parser's limitations
+(including decoded ENC car descriptions, case-sensitive legacy model paths,
+and unsupported PIX types) remain. Root-level cockpit layout discovery uses a
+plaintext PIX filename heuristic; encoded layouts need preparation first.
+The standalone sprite mode allows choosing a different palette.
+OBJ export can overwrite existing sidecars in the selected destination.
+
+The CLI is retained, and a smaller build without the desktop UI is available:
+```sh
+cargo build --release --no-default-features --bin carma
+cargo test --no-default-features --lib
+```
+
+The Package desktop app workflow builds macOS, Linux and Windows artifacts when enabled; see the Actions tab. A successful build is required before downloads appear.

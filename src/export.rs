@@ -455,3 +455,62 @@ mod tests {
         fs::remove_dir_all(temp).unwrap();
     }
 }
+
+
+/// CPU-only inspection geometry, sampled for responsive wireframe display.
+/// Exports still use the full source scene.
+pub struct PreviewGeometry {
+    pub triangles: Vec<[[f32; 3]; 3]>,
+    pub triangle_count: usize,
+    pub mesh_count: usize,
+    pub bounds: [[f32; 3]; 2],
+}
+fn preview_scene(scene: &Scene) -> Result<PreviewGeometry> {
+    let triangle_count: usize = scene.nodes.iter().filter_map(|n| n.mesh)
+        .map(|m| m.faces.len()).sum();
+    let stride = (triangle_count.saturating_add(11999) / 12000).max(1);
+    let mut result = PreviewGeometry {
+        triangles: Vec::new(), triangle_count, mesh_count: 0,
+        bounds: [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]],
+    };
+    let mut pending = vec![(0, IDENTITY)];
+    let mut face_index = 0usize;
+    while let Some((index, parent)) = pending.pop() {
+        let node = &scene.nodes[index];
+        let world = multiply(parent, node.matrix);
+        for &child in &node.children { pending.push((child, world)); }
+        if let Some(mesh) = node.mesh {
+            grouped(mesh)?;
+            result.mesh_count += 1;
+            for vertex in &mesh.vertices {
+                let p = position(world, vertex.position);
+                if !p.iter().all(|v| v.is_finite()) {
+                    return Err(invalid("non-finite transformed vertex"));
+                }
+                for axis in 0..3 {
+                    result.bounds[0][axis] = result.bounds[0][axis].min(p[axis]);
+                    result.bounds[1][axis] = result.bounds[1][axis].max(p[axis]);
+                }
+            }
+            for face in &mesh.faces {
+                if face_index % stride == 0 {
+                    result.triangles.push([face.v1, face.v2, face.v3]
+                        .map(|i| position(world, mesh.vertices[i as usize].position)));
+                }
+                face_index += 1;
+            }
+        }
+    }
+    if result.triangles.is_empty() { return Err(invalid("no visible triangles")); }
+    Ok(result)
+}
+pub fn preview(input: &Path, raw: bool) -> Result<PreviewGeometry> {
+    let name = input.to_str().ok_or_else(|| invalid("input path must be UTF-8"))?.to_owned();
+    if raw {
+        let meshes = Mesh::load_from(name).map_err(|e| invalid(format!("{:?}", e)))?;
+        preview_scene(&Scene::raw(&meshes))
+    } else {
+        let car = Car::load_from(name).map_err(|e| invalid(format!("{:?}", e)))?;
+        preview_scene(&Scene::car(&car)?)
+    }
+}

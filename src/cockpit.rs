@@ -371,3 +371,66 @@ d 3 4 t.pix\na 3 4 t2.pix 1 2 3 4 5 6 7\n\
         assert_eq!(v["driver_offset"], json!([1.0,2.0,3.0]));
     }
 }
+
+
+pub struct PreviewSprite {
+    pub label: String,
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+pub struct PreviewSprites {
+    pub images: Vec<PreviewSprite>,
+    pub metadata: String,
+}
+pub fn default_palette(root: &Path) -> Result<PathBuf> {
+    child(&child(&child(root, "REG")?, "PALETTES")?, "DRRENDER.PAL")
+}
+fn preview_maps(path: &Path, label: &str, palette: &PixelMap, images: &mut Vec<PreviewSprite>, bytes: &mut usize) -> Result<()> {
+    for p in pixelmaps(path)? {
+        let decoded_size = usize::from(p.w) * usize::from(p.h) * 4;
+        if images.len() >= 128 || bytes.saturating_add(decoded_size) > 96 * 1024 * 1024 {
+            return Err(invalid("preview limit reached; export for all sprites"));
+        }
+        let pixels = rgba(&p, palette)?;
+        *bytes += pixels.len();
+        images.push(PreviewSprite {
+            label: format!("{} / {}", label, p.name), width: p.w.into(), height: p.h.into(), pixels,
+        });
+    }
+    Ok(())
+}
+pub fn preview_pix(input: &Path, palette: &Path) -> Result<PreviewSprites> {
+    let palettes = pixelmaps(palette)?;
+    let mut images = Vec::new();
+    let mut bytes = 0usize;
+    preview_maps(input, &input.file_name().unwrap_or_default().to_string_lossy(), &palettes[0], &mut images, &mut bytes)?;
+    Ok(PreviewSprites { images, metadata: "Indexed sprite inspection; palette index 0 is transparent.".into() })
+}
+pub fn preview_cockpit(root: &Path, car: &str, resolution: &str) -> Result<PreviewSprites> {
+    let dir = if resolution == "." { root.to_path_buf() } else { child(root, resolution)? };
+    let layout = descriptor(&dir, car)?;
+    let (mut doc, mut refs) = parse_layout(&fs::read(layout)?)?;
+    let palettes = pixelmaps(&default_palette(root)?)?;
+    let mut ordered = Vec::<(String, String)>::new();
+    // Put the named views before auxiliary artwork.
+    if let Some(views) = doc["views"].as_array() {
+        for v in views {
+            if let Some(key) = v["image"].as_str() {
+                if refs.remove(key) { ordered.push((key.to_owned(), format!("{} / {}", v["direction"].as_str().unwrap_or("view"), key))); }
+            }
+        }
+    }
+    ordered.extend(refs.into_iter().map(|key| (key.clone(), key)));
+    let mut images = Vec::new();
+    let mut bytes = 0usize;
+    let mut issues = Vec::new();
+    for (key, label) in ordered {
+        if let Err(e) = find_pixelmap(root, &dir, &key).and_then(|p| preview_maps(&p, &label, &palettes[0], &mut images, &mut bytes)) {
+            issues.push(format!("{}: {}", key, e));
+        }
+    }
+    if images.is_empty() { return Err(invalid(format!("no previewable sprites: {}", issues.join("; ")))); }
+    doc["preview_warnings"] = json!(issues);
+    Ok(PreviewSprites { images, metadata: serde_json::to_string_pretty(&doc)? })
+}

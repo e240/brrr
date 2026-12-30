@@ -6,9 +6,9 @@
 // Distributed under the Boost Software License, Version 1.0.
 // (See file LICENSE_1_0.txt or a copy at http://www.boost.org/LICENSE_1_0.txt)
 //
-pub mod support;
-mod export;
-mod cockpit;
+use carma::{cockpit, export, support};
+#[cfg(feature = "desktop")]
+use carma::desktop;
 
 #[cfg(feature = "convert")]
 use crate::support::texture::PixelMap;
@@ -135,6 +135,14 @@ fn convert_all_pixmaps() -> Result<(), support::Error> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(feature = "desktop")]
+    if args.len() == 1 || args.get(1).map(String::as_str) == Some("--gui") {
+        if let Err(err) = desktop::run() {
+            eprintln!("Desktop startup failed: {}", err);
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--export-cockpit") {
         if !(5..=6).contains(&args.len()) {
             eprintln!("Usage: carma --export-cockpit <DATA> <car name> <output directory> [resolution folder]");
@@ -179,9 +187,14 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("--help") {
         println!("carma [--export <car.ENC> <output.glb|output.obj> | --export-dat <model.DAT> <output.glb|output.obj>]");
+        println!("carma --gui | --legacy-viewer");
         println!("carma --export-cockpit <DATA> <car name> <output directory> [resolution folder]");
         println!("carma --export-pix <local PIX> <local PAL> <output directory>");
         return;
+    }
+    if args.len() > 1 && args[1] != "--legacy-viewer" {
+        eprintln!("Unknown option: {} (try --help)", args[1]);
+        std::process::exit(2);
     }
     setup_logging().expect("failed to initialize logging");
 

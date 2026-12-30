@@ -2,7 +2,18 @@
 authors = ["Berkus Decker <berkus+cargo@metta.systems>"]
 edition = "2021"
 name = "carma"
+default-run = "carma"
 version = "0.0.1"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:rfd"]
+convert = []
+
+[[bin]]
+name = "brrr-app"
+path = "src/bin/brrr-app.rs"
+required-features = ["desktop"]
 
 [dependencies]
 derive_builder = "0.13"
@@ -18,4 +29,6 @@ fern = "0.6"
 chrono = "0.4"
 png = "0.17"
 serde_json = "1"
+eframe = { version = "=0.27.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+rfd = { version = "=0.14.1", optional = true }
 # todo: use failure
