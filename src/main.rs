@@ -8,6 +8,7 @@
 //
 pub mod support;
 mod export;
+mod cockpit;
 
 #[cfg(feature = "convert")]
 use crate::support::texture::PixelMap;
@@ -134,6 +135,35 @@ fn convert_all_pixmaps() -> Result<(), support::Error> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--export-cockpit") {
+        if !(5..=6).contains(&args.len()) {
+            eprintln!("Usage: carma --export-cockpit <DATA> <car name> <output directory> [resolution folder]");
+            std::process::exit(2);
+        }
+        let resolution = args.get(5).map(String::as_str).unwrap_or("64X48X8");
+        if let Err(error) = cockpit::export_cockpit(
+            Path::new(&args[2]), &args[3], Path::new(&args[4]), resolution,
+        ) {
+            eprintln!("Cockpit export failed: {}", error);
+            std::process::exit(1);
+        }
+        println!("Exported cockpit: {}/preview.html", args[4]);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--export-pix") {
+        if args.len() != 5 {
+            eprintln!("Usage: carma --export-pix <local PIX> <local PAL> <output directory>");
+            std::process::exit(2);
+        }
+        if let Err(error) = cockpit::export_pix(
+            Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]),
+        ) {
+            eprintln!("Sprite export failed: {}", error);
+            std::process::exit(1);
+        }
+        println!("Exported sprites: {}/preview.html", args[4]);
+        return;
+    }
     if matches!(args.get(1).map(String::as_str), Some("--export" | "--export-dat")) {
         if args.len() != 4 {
             eprintln!("Usage: carma --export <local car.ENC> <output.glb|output.obj>");
@@ -149,6 +179,8 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("--help") {
         println!("carma [--export <car.ENC> <output.glb|output.obj> | --export-dat <model.DAT> <output.glb|output.obj>]");
+        println!("carma --export-cockpit <DATA> <car name> <output directory> [resolution folder]");
+        println!("carma --export-pix <local PIX> <local PAL> <output directory>");
         return;
     }
     setup_logging().expect("failed to initialize logging");

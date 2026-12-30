@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BRRR — Cockpit Asset Inspector</title>
+<style>
+:root { color-scheme: dark; font: 14px system-ui, sans-serif; color: #e2e7e8; background: #171b1e; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { padding: 16px 22px; border-bottom: 1px solid #394148; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; }
+h1 { font-size: 17px; margin:0; letter-spacing:.02em; }
+h2 { font-size:14px; margin: 0 0 12px; }
+small { color: #a3adb0; }
+main { display:grid; grid-template-columns: 275px minmax(0,1fr) 320px; min-height: calc(100vh - 68px); }
+aside, section { padding: 16px; min-width: 0; }
+aside { background:#202529; border-right:1px solid #394148; }
+.metadata { border-left:1px solid #394148; border-right:0; }
+input, select, button { font:inherit; color:inherit; background:#2b3338; border:1px solid #46535a; border-radius:4px; padding:8px; }
+input[type=search], select { width:100%; margin-bottom:10px; }
+#assets { display:grid; gap:4px; max-height:67vh; overflow:auto; }
+#assets button { text-align:left; cursor:pointer; white-space: normal; overflow-wrap:anywhere; }
+#assets button[aria-current=true] { border-color:#91c9b5; background:#31463d; }
+.bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+.stage { min-height: 350px; height: max(55vh,350px); overflow:auto; display:flex; align-items:flex-start; justify-content:flex-start; padding:20px; border:1px solid #46535a; background-color:#323b3e; background-image:conic-gradient(#232a2c 25%,#323b3e 0 50%,#232a2c 0 75%,#323b3e 0); background-size:24px 24px; }
+#image { max-width:none; image-rendering:pixelated; display:block; flex-shrink:0; }
+pre { font:12px ui-monospace,monospace; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; background:#15191b; padding:10px; max-height:48vh; overflow:auto; }
+a { color:#9ed0be; }
+@media(max-width:1000px) { main{ grid-template-columns: 235px minmax(0,1fr); } .metadata{grid-column:1/-1;} }
+@media(max-width:600px) { main{ display:block; } #assets{max-height:220px;} }
+</style>
+</head>
+<body>
+<header><h1>BRRR / Cockpit Asset Inspector</h1><small id="subtitle"></small></header>
+<main>
+<aside>
+<h2>Sprite library</h2>
+<input id="search" type="search" placeholder="Filter by name or reference" aria-label="Filter sprites">
+<label for="role">Asset reference</label>
+<select id="role"><option value="">All references</option></select>
+<div id="assets"></div>
+</aside>
+<section>
+<div class="bar">
+<label for="zoom">Zoom</label><input id="zoom" type="range" min="1" max="5" step="1" value="1">
+<output id="scale">1×</output><small id="size"></small>
+<a id="download" download>Save selected PNG</a>
+</div>
+<div class="stage"><img id="image" alt="Selected local sprite"></div>
+<p><small>Checkerboard represents transparent pixels. Images are displayed individually at native resolution or integer zoom.</small></p>
+</section>
+<aside class="metadata">
+<h2>Selected sprite</h2><pre id="details"></pre>
+<h2>Cockpit layout</h2><pre id="layout"></pre>
+<a href="cockpit.json">Open JSON manifest</a>
+</aside>
+</main>
+<script id="manifest-data" type="application/json">__MANIFEST_JSON__</script>
+<script>
+"use strict";
+const manifest = JSON.parse(document.getElementById("manifest-data").textContent);
+const images = Array.isArray(manifest.images) ? manifest.images : [];
+const $ = id => document.getElementById(id);
+let selected = -1;
+$("subtitle").textContent = [manifest.descriptor, manifest.resolution_folder, images.length + " images"].filter(Boolean).join(" · ");
+const layout = Object.assign({},manifest);
+delete layout.images;
+$("layout").textContent = JSON.stringify(layout,null,2);
+for(const key of [...new Set(images.map(i=>i.reference))].sort()){
+  const option = document.createElement("option");
+  option.value = key; option.textContent = key; $("role").append(option);
+}
+function render(){
+  const query = $("search").value.toLowerCase(), role = $("role").value;
+  $("assets").replaceChildren();
+  for (const [index,item] of images.entries()){
+    if (role && item.reference !== role) continue;
+    if (!(item.reference+" "+item.name).toLowerCase().includes(query)) continue;
+    const button = document.createElement("button");
+    button.type="button";
+    button.textContent=item.reference+" / "+item.name+" ("+item.width+"×"+item.height+")";
+    button.setAttribute("aria-current",String(index===selected));
+    button.addEventListener("click",()=>{selected=index;render();});
+    $("assets").append(button);
+  }
+  const item = images[selected];
+  $("image").hidden = !item;
+  $("download").hidden = !item;
+  if (!item) { $("details").textContent="No sprite selected"; $("size").textContent=""; return; }
+  $("image").src=item.file; $("image").alt=item.name;
+  $("download").href=item.file;
+  const zoom=Number($("zoom").value);
+  $("image").style.width=item.width*zoom+"px";
+  $("image").style.height=item.height*zoom+"px";
+  $("scale").textContent=zoom+"×";
+  $("size").textContent=item.width+" × "+item.height+" px";
+  $("details").textContent=JSON.stringify(item,null,2);
+}
+$("search").addEventListener("input",render);
+$("role").addEventListener("change",render);
+$("zoom").addEventListener("input",render);
+if(images.length) selected=0;
+render();
+</script>
+</body>
+</html>

@@ -28,3 +28,49 @@ cargo run --release -- --export-dat /path/to/DATA/MODELS/EXAMPLE.DAT exports/mes
 - Running without flags starts the existing viewer as before.
 
 Synthetic exporter tests: `cargo test export::tests`.
+
+
+## Cockpit sprite inspection (headless, local files)
+
+This mode is an offline sprite and layout inspector, not a driving simulation.
+It consumes only a locally supplied copy of the game data. No assets are fetched,
+and the program does not modify the inputs.
+
+```sh
+# Use the basename of a car descriptor that exists in the resolution folder.
+cargo run --release -- --export-cockpit /path/to/DATA EXAMPLE exports/cockpit
+# Optional explicit resolution directory (defaults to 64X48X8):
+cargo run --release -- --export-cockpit /path/to/DATA EXAMPLE exports/cockpit-alt 32X20X8
+# Inspect an individual PIX without needing any car descriptor:
+cargo run --release -- --export-pix /path/to/image.PIX /path/to/DRRENDER.PAL exports/sprite
+```
+
+Open `preview.html` from the output directory in a browser. The offline inspector
+shows each exported PNG on a checkerboard, integer zoom, search and reference
+filtering, source names, image dimensions and layout metadata. It does not require
+a web server or network access.
+
+- The destination must be absent or empty. Output is not atomic: an unsupported
+  image or I/O error can leave a partial directory; use a fresh path when retrying.
+- Cockpit mode expects **decoded** resolution-specific descriptors in
+  `DATA/<resolution>/CARS` (ENC preferred over TXT when no extension is specified).
+  It searches resolution-specific PIXELMAP first, then DATA/PIXELMAP, and uses
+  DATA/REG/PALETTES/DRRENDER.PAL. Filename resolution is case-insensitive.
+  Encoded descriptors are rejected; use the Dethrace project's
+  [text decoder](https://github.com/dethrace-labs/dethrace/blob/main/tools/decode_datatxt.py)
+  on a local copy, preserving lines already in plain text. Direct PIX mode needs no descriptor.
+- Output contains numbered RGBA PNGs and cockpit.json: references, dimensions,
+  forward/left/right render rectangles, analog/digital instrument parameters,
+  gear positions, hand frames, mirror/driver-camera rectangles, damage data
+  when available, and optional resolution-independent head/camera metadata.
+  Multi-image PIX files retain all images; references map to the exported entries.
+- This mode supports tightly packed 8-bit indexed pixelmaps and 256-entry
+  four-byte palettes only. Index 0 is transparent and the rest opaque.
+  RGB565, padded data, nonstandard variant formats and original palette effects
+  are not yet supported. Legacy chunk-parser limitations still apply.
+- The preview is an individual-layer inspector, not a faithful cockpit compositor;
+  coordinate origins, instrument frame slicing, lighting and mirror rendering
+  are not simulated. Unknown tail metadata is retained as token rows.
+- Format reference: Dethrace's loading.c and displays.c; no engine code or assets copied.
+
+Run synthetic tests: `cargo test cockpit::tests`.

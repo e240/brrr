@@ -1,0 +1,368 @@
+//! Local sprite inspection and conversion. Reads only explicitly supplied files.
+//! Format notes derived from documented BRender structures and Dethrace's
+//! loading.c / displays.c. No game artwork or engine code is bundled here.
+use crate::support::texture::PixelMap;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{self, BufRead, BufReader},
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error> {
+    io::Error::new(io::ErrorKind::InvalidData, message.into()).into()
+}
+
+// DOS filenames are case insensitive; Unix filesystems may not be.
+fn child(parent: &Path, name: &str) -> Result<PathBuf> {
+    if name.is_empty() || name == "." || name == ".."
+        || name.contains('/') || name.contains('\\') || name.contains(':')
+    {
+        return Err(invalid(format!("expected a single filename, not {:?}", name)));
+    }
+    let exact = parent.join(name);
+    if exact.exists() {
+        return Ok(exact);
+    }
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            matches.push(entry.path());
+        }
+    }
+    match matches.len() {
+        1 => Ok(matches.remove(0)),
+        0 => Err(io::Error::new(io::ErrorKind::NotFound, format!("missing {}", exact.display())).into()),
+        _ => Err(invalid(format!("ambiguous case-insensitive filename {}", exact.display()))),
+    }
+}
+
+fn descriptor(dir: &Path, name: &str) -> Result<PathBuf> {
+    let dir = child(dir, "CARS")?;
+    // Explicit extensions select a file; otherwise prefer already-decoded ENC.
+    if Path::new(name).extension().is_some() {
+        return child(&dir, name);
+    }
+    for ext in ["ENC", "TXT"] {
+        if let Ok(path) = child(&dir, &format!("{}.{}", name, ext)) {
+            return Ok(path);
+        }
+    }
+    Err(invalid(format!("cannot find decoded descriptor for {:?} in {}", name, dir.display())))
+}
+
+struct Lines {
+    rows: Vec<Vec<String>>,
+    cursor: usize,
+}
+impl Lines {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let text = String::from_utf8_lossy(bytes);
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            if line.trim_start().starts_with('@') {
+                return Err(invalid("encoded descriptor; decode a local copy first"));
+            }
+            let body = line.split("//").next().unwrap_or("").trim();
+            if !body.is_empty() {
+                rows.push(body.split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|s| !s.is_empty()).map(str::to_owned).collect());
+            }
+        }
+        Ok(Self { rows, cursor: 0 })
+    }
+    fn next(&mut self, context: &str, min: usize) -> Result<Vec<String>> {
+        let index = self.cursor;
+        let row = self.rows.get(index).ok_or_else(|| invalid(format!("missing {} at descriptor row {}", context, index + 1)))?;
+        if row.len() < min {
+            return Err(invalid(format!("{} at descriptor row {} requires {} fields, found {}", context, index + 1, min, row.len())));
+        }
+        self.cursor += 1;
+        Ok(row.clone())
+    }
+    fn remaining(&self) -> usize {
+        self.rows.len() - self.cursor
+    }
+}
+fn ints(row: &[String]) -> Result<Vec<i32>> {
+    row.iter().map(|s| s.parse::<i32>().map_err(|_| invalid(format!("invalid integer {:?}", s)))).collect()
+}
+fn floats(row: &[String]) -> Result<Vec<f64>> {
+    row.iter().map(|s| {
+        let n: f64 = s.parse().map_err(|_| invalid(format!("invalid number {:?}", s)))?;
+        if n.is_finite() { Ok(n) } else { Err(invalid("non-finite number")) }
+    }).collect()
+}
+fn reference(name: &str, refs: &mut BTreeSet<String>) -> Value {
+    if name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("none.pix") {
+        Value::Null
+    } else {
+        let key = name.to_ascii_uppercase();
+        refs.insert(key.clone());
+        json!(key)
+    }
+}
+fn sprite(row: &[String], refs: &mut BTreeSet<String>) -> Result<Value> {
+    Ok(json!({"position": ints(&row[..2])?, "image": reference(&row[2], refs)}))
+}
+fn gauge(lines: &mut Lines, kind: &str, mode: usize, refs: &mut BTreeSet<String>) -> Result<Value> {
+    let row = lines.next(kind, 4)?;
+    let digital = row[0].eq_ignore_ascii_case("d");
+    let mut value = json!({
+        "kind": kind, "layout": mode, "type": if digital { "digital" } else { "analog" },
+        "position": ints(&row[1..3])?, "image": reference(&row[3], refs)
+    });
+    if digital {
+        if kind == "speedometer" {
+            if row.len() < 5 { return Err(invalid("missing digital speedometer digit pitch")); }
+            value["digit_x_pitch"] = json!(ints(&row[4..5])?[0]);
+        }
+    } else {
+        let minimum = if kind == "speedometer" { 12 } else { 11 };
+        if row.len() < minimum { return Err(invalid(format!("short analog {} descriptor", kind))); }
+        let fields = ints(&row[4..minimum])?;
+        value["center"] = json!(&fields[..2]);
+        value["radii"] = json!(&fields[2..4]);
+        value["angles"] = json!(&fields[4..6]);
+        value["needle_palette_index"] = json!(fields[6]);
+        if kind == "speedometer" { value["maximum"] = json!(fields[7]); }
+    }
+    Ok(value)
+}
+
+fn parse_layout(bytes: &[u8]) -> Result<(Value, BTreeSet<String>)> {
+    let mut lines = Lines::parse(bytes)?;
+    let mut refs = BTreeSet::new();
+    let mut views = Vec::new();
+    for direction in ["forward", "left", "right"] {
+        let image = lines.next("view image", 1)?;
+        let rect = lines.next("view rectangle", 4)?;
+        views.push(json!({
+            "direction": direction, "image": reference(&image[0], &mut refs),
+            "render_rect": ints(&rect[..4])?
+        }));
+    }
+    let mut gauges = Vec::new();
+    for kind in ["speedometer", "tachometer"] {
+        for mode in 0..2 { gauges.push(gauge(&mut lines, kind, mode, &mut refs)?); }
+    }
+    let mut gears = Vec::new();
+    let first_gear = lines.next("gear image", 3)?;
+    gears.push(sprite(&first_gear, &mut refs)?);
+    let second_gear = lines.next("gear alternate position", 2)?;
+    gears.push(json!({"position": ints(&second_gear[..2])?, "image": gears[0]["image"].clone()}));
+    let count = ints(&lines.next("hand frame count", 1)?[..1])?[0];
+    if !(0..=64).contains(&count) { return Err(invalid("invalid hand frame count")); }
+    let mut hands = Vec::new();
+    for index in 0..count {
+        let row = lines.next("hand frame", 6)?;
+        hands.push(json!({"index": index, "left": sprite(&row[..3], &mut refs)?, "right": sprite(&row[3..6], &mut refs)?}));
+    }
+    let mirror = ints(&lines.next("mirror rectangle", 4)?[..4])?;
+    let driver_cam = ints(&lines.next("driver camera rectangle", 4)?[..4])?;
+    let mut damage = Vec::new();
+    let mut damage_background = Value::Null;
+    let mut warnings = Vec::new();
+    // The 11 non-driver damage entries are optional for inspection. Preserve
+    // per-frame blink rates in their source units; do not simulate them.
+    let names = ["engine", "transmission", "steering", "lf_brake", "rf_brake",
+        "lr_brake", "rr_brake", "lf_wheel", "rf_wheel", "lr_wheel", "rr_wheel"];
+    if lines.remaining() >= 12 {
+        for name in names {
+            let row = lines.next("damage indicator", 8)?;
+            damage.push(json!({"kind": name, "position": ints(&row[..2])?,
+                "rates": floats(&row[2..7])?, "image": reference(&row[7], &mut refs)}));
+        }
+        let row = lines.next("damage background", 5)?;
+        damage_background = json!({"offset": ints(&row[..2])?, "position": ints(&row[2..4])?,
+            "image": reference(&row[4], &mut refs)});
+    } else if lines.remaining() > 0 {
+        warnings.push("Incomplete optional damage section; omitted");
+    }
+    // Keep remaining dim/HUD settings verbatim as token rows, not interpreted.
+    let unparsed = lines.rows[lines.cursor..].to_vec();
+    Ok((json!({
+        "views": views, "gauges": gauges, "gear": gears, "hands": hands,
+        "mirror_rect": mirror, "driver_camera_rect": driver_cam,
+        "damage": damage, "damage_background": damage_background,
+        "unparsed_tail": unparsed, "warnings": warnings
+    }), refs))
+}
+
+fn camera_metadata(bytes: &[u8]) -> Result<Value> {
+    let mut lines = Lines::parse(bytes)?;
+    lines.next("car name", 1)?;
+    let marker = lines.next("drivable marker", 1)?;
+    if marker.join(" ") != "START OF DRIVABLE STUFF" {
+        return Err(invalid("car descriptor missing drivable marker"));
+    }
+    let driver = floats(&lines.next("driver offset", 3)?[..3])?;
+    let head = floats(&lines.next("head angles", 2)?[..2])?;
+    let mirror = floats(&lines.next("mirror camera", 4)?[..4])?;
+    Ok(json!({"driver_offset": driver, "head_angles": head, "mirror_offset": &mirror[..3],
+        "mirror_fov": mirror[3]}))
+}
+
+// Strictly stop at EOF between maps, not on a damaged block.
+fn pixelmaps(path: &Path) -> Result<Vec<PixelMap>> {
+    let mut file = BufReader::new(File::open(path)?);
+    let mut maps = Vec::new();
+    while !file.fill_buf()?.is_empty() {
+        let pm = PixelMap::load(&mut file).map_err(|e| invalid(format!("{}: {:?}", path.display(), e)))?;
+        maps.push(pm);
+    }
+    if maps.is_empty() { return Err(invalid(format!("no maps in {}", path.display()))); }
+    Ok(maps)
+}
+fn rgba(pm: &PixelMap, palette: &PixelMap) -> Result<Vec<u8>> {
+    let pixels = usize::from(pm.w) * usize::from(pm.h);
+    if pm.unit_bytes != 1 || pixels == 0 || pm.data.len() != pixels {
+        return Err(invalid(format!("{}: expected tightly packed 8-bit indexed pixels; got {}x{}, {} bytes/unit, {} bytes", pm.name, pm.w, pm.h, pm.unit_bytes, pm.data.len())));
+    }
+    if palette.unit_bytes != 4 || palette.data.len() < 256 * 4 {
+        return Err(invalid("expected 256-entry, four-byte BRender palette"));
+    }
+    let mut output = Vec::with_capacity(pixels * 4);
+    for &index in &pm.data {
+        let i = usize::from(index) * 4;
+        output.extend_from_slice(&[palette.data[i+1], palette.data[i+2], palette.data[i+3],
+            if index == 0 { 0 } else { 255 }]);
+    }
+    Ok(output)
+}
+fn write_png(path: &Path, pm: &PixelMap, palette: &PixelMap) -> Result<()> {
+    let rgba = rgba(pm, palette)?;
+    let mut encoder = png::Encoder::new(File::create(path)?, pm.w.into(), pm.h.into());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&rgba)?;
+    Ok(())
+}
+fn prepare_output(output: &Path) -> Result<()> {
+    fs::create_dir_all(output)?;
+    if fs::read_dir(output)?.next().is_some() {
+        return Err(invalid(format!("output directory must be empty: {}", output.display())));
+    }
+    Ok(())
+}
+fn export_maps(path: &Path, key: &str, palette: &PixelMap, output: &Path, counter: &mut usize) -> Result<Vec<Value>> {
+    let mut entries = Vec::new();
+    for pm in pixelmaps(path)? {
+        let file = format!("sprite_{:04}.png", *counter);
+        *counter += 1;
+        write_png(&output.join(&file), &pm, palette)?;
+        entries.push(json!({"reference": key, "name": pm.name, "file": file,
+            "width": pm.w, "height": pm.h}));
+    }
+    Ok(entries)
+}
+fn find_pixelmap(root: &Path, resolution: &Path, name: &str) -> Result<PathBuf> {
+    for folder in [resolution, root] {
+        if let Ok(dir) = child(folder, "PIXELMAP") {
+            if let Ok(path) = child(&dir, name) { return Ok(path); }
+        }
+    }
+    Err(invalid(format!("pixelmap not found: {}", name)))
+}
+fn save_manifest(output: &Path, manifest: &Value) -> Result<()> {
+    fs::write(output.join("cockpit.json"), serde_json::to_vec_pretty(manifest)?)?;
+    // Inline JSON enables offline preview over file:// without fetch or a server.
+    let data = serde_json::to_string(manifest)?.replace('<', "\\u003c");
+    let page = include_str!("cockpit_preview.html").replace("__MANIFEST_JSON__", &data);
+    fs::write(output.join("preview.html"), page)?;
+    Ok(())
+}
+
+pub fn export_cockpit(root: &Path, car: &str, output: &Path, resolution: &str) -> Result<()> {
+    let resolution_dir = child(root, resolution)?;
+    let layout = descriptor(&resolution_dir, car)?;
+    let (mut manifest, refs) = parse_layout(&fs::read(&layout)?)?;
+    manifest["schema_version"] = json!(1);
+    manifest["descriptor"] = json!(layout.file_name().unwrap_or_default().to_string_lossy());
+    manifest["resolution_folder"] = json!(resolution);
+    manifest["alpha_policy"] = json!("index zero is transparent; all other indices opaque");
+    // Independent metadata is optional; report failures instead of guessing.
+    match descriptor(root, car).and_then(|p| Ok(fs::read(p)?)).and_then(|b| camera_metadata(&b)) {
+        Ok(metadata) => manifest["camera"] = metadata,
+        Err(e) => manifest["warnings"].as_array_mut().ok_or_else(|| invalid("invalid warning array"))?
+            .push(json!(format!("Camera metadata omitted: {}", e))),
+    }
+    let palette_dir = child(&child(root, "REG")?, "PALETTES")?;
+    let palettes = pixelmaps(&child(&palette_dir, "DRRENDER.PAL")?)?;
+    let palette = &palettes[0];
+    // Resolve every required input before creating the destination.
+    let resolved: Vec<_> = refs.iter().map(|r| Ok((r.clone(), find_pixelmap(root, &resolution_dir, r)?)))
+        .collect::<Result<_>>()?;
+    prepare_output(output)?;
+    let mut counter = 0;
+    let mut images = Vec::new();
+    for (key, path) in resolved {
+        images.extend(export_maps(&path, &key, palette, output, &mut counter)?);
+    }
+    manifest["images"] = json!(images);
+    save_manifest(output, &manifest)?;
+    Ok(())
+}
+
+pub fn export_pix(input: &Path, palette: &Path, output: &Path) -> Result<()> {
+    let palettes = pixelmaps(palette)?;
+    prepare_output(output)?;
+    let key = input.file_name().unwrap_or_default().to_string_lossy().to_ascii_uppercase();
+    let mut counter = 0;
+    let images = export_maps(input, &key, &palettes[0], output, &mut counter)?;
+    save_manifest(output, &json!({"schema_version": 1, "images": images,
+        "alpha_policy": "index zero is transparent; all other indices opaque"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout() -> &'static [u8] {
+        b"v0.pix\n0 0 10 10\nv1.pix\n1 2 3 4\nv2.pix\n0 0 10 10\n\
+d 1 2 s.pix 4\na 1 2 s2.pix 3 4 5 6 7 8 9 100\n\
+d 3 4 t.pix\na 3 4 t2.pix 1 2 3 4 5 6 7\n\
+2 3 gear.pix\n4 5\n2\n1 2 left.pix 3 4 right.pix\n0 0 none 5 6 right2.pix\n\
+1 2 3 4\n5 6 7 8\n"
+    }
+    #[test]
+    fn parses_layout_and_references() {
+        let (doc, refs) = parse_layout(layout()).unwrap();
+        assert_eq!(doc["views"][1]["direction"], "left");
+        assert_eq!(doc["gauges"][1]["maximum"], 100);
+        assert_eq!(doc["hands"][1]["left"]["image"], Value::Null);
+        assert_eq!(doc["gear"][1]["image"], "GEAR.PIX");
+        assert!(refs.contains("RIGHT2.PIX"));
+        assert!(!refs.contains("NONE"));
+    }
+    #[test]
+    fn rejects_encoded_and_short_input() {
+        assert!(parse_layout(b"@encoded\n").is_err());
+        assert!(parse_layout(b"v.pix\n0 0 2 2\n").is_err());
+    }
+    #[test]
+    fn sprite_alpha_and_rgb() {
+        let mut image = PixelMap::default();
+        image.w = 2;
+        image.h = 1;
+        image.unit_bytes = 1;
+        image.data = vec![0, 1];
+        let mut palette = PixelMap::default();
+        palette.unit_bytes = 4;
+        palette.data = vec![0; 1024];
+        palette.data[5..8].copy_from_slice(&[17, 32, 99]);
+        assert_eq!(rgba(&image, &palette).unwrap(), vec![0,0,0,0,17,32,99,255]);
+        image.data.pop();
+        assert!(rgba(&image, &palette).is_err());
+    }
+    #[test]
+    fn parses_camera() {
+        let v = camera_metadata(b"fixture\nSTART OF DRIVABLE STUFF\n1,2,3\n45,50\n0,1,2,60\n").unwrap();
+        assert_eq!(v["mirror_fov"], json!(60.0));
+        assert_eq!(v["driver_offset"], json!([1.0,2.0,3.0]));
+    }
+}
