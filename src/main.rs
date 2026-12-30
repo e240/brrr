@@ -7,6 +7,7 @@
 // (See file LICENSE_1_0.txt or a copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 pub mod support;
+mod export;
 
 #[cfg(feature = "convert")]
 use crate::support::texture::PixelMap;
@@ -132,6 +133,24 @@ fn convert_all_pixmaps() -> Result<(), support::Error> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if matches!(args.get(1).map(String::as_str), Some("--export" | "--export-dat")) {
+        if args.len() != 4 {
+            eprintln!("Usage: carma --export <local car.ENC> <output.glb|output.obj>");
+            eprintln!("       carma --export-dat <local model.DAT> <output.glb|output.obj>");
+            std::process::exit(2);
+        }
+        if let Err(e) = export::run(Path::new(&args[2]), Path::new(&args[3]), args[1] == "--export-dat") {
+            eprintln!("Export failed: {}", e);
+            std::process::exit(1);
+        }
+        println!("Exported {}", args[3]);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--help") {
+        println!("carma [--export <car.ENC> <output.glb|output.obj> | --export-dat <model.DAT> <output.glb|output.obj>]");
+        return;
+    }
     setup_logging().expect("failed to initialize logging");
 
     #[cfg(feature = "convert")]

@@ -4,3 +4,6 @@ Cargo.lock
 .idea/workspace.xml
 .idea/dbnavigator.xml
 *.log
+
+# Local export output
+/exports/

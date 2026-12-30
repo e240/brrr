@@ -101,7 +101,16 @@ impl Mesh {
             }
         }
 
-        if fmlist.len() > 0 && m.faces.len() == fmlist.len() {
+        if !fmlist.is_empty() && m.faces.len() != fmlist.len() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "face material count mismatch").into());
+        }
+        if uvcoords.len() > m.vertices.len() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "UV count exceeds vertex count").into());
+        }
+        if m.faces.iter().any(|f| [f.v1, f.v2, f.v3].iter().any(|&i| i as usize >= m.vertices.len())) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "face index exceeds vertex count").into());
+        }
+        if !fmlist.is_empty() {
             for i in 0..m.faces.len() {
                 m.faces[i].material_id = fmlist[i];
             }
@@ -121,12 +130,8 @@ impl Mesh {
         let file = File::open(fname)?;
         let mut file = BufReader::new(file);
         let mut meshes = Vec::<Mesh>::new();
-        loop {
-            let m = Mesh::load(&mut file);
-            match m {
-                Err(_) => break, // fixme: allow only Eof here
-                Ok(m) => meshes.push(m),
-            }
+        while !file.fill_buf()?.is_empty() {
+            meshes.push(Mesh::load(&mut file)?);
         }
         Ok(meshes)
     }
