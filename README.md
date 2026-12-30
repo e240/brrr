@@ -39,15 +39,15 @@ and the program does not modify the inputs.
 ```sh
 # Use the basename of a car descriptor that exists in the resolution folder.
 cargo run --release -- --export-cockpit /path/to/DATA EXAMPLE exports/cockpit
-# Optional explicit resolution directory (defaults to 64X48X8):
-cargo run --release -- --export-cockpit /path/to/DATA EXAMPLE exports/cockpit-alt 32X20X8
+# If the low-resolution descriptor lives directly in DATA/CARS, use '.':
+cargo run --release -- --export-cockpit /path/to/DATA EXAMPLE exports/cockpit-low .
 # Inspect an individual PIX without needing any car descriptor:
 cargo run --release -- --export-pix /path/to/image.PIX /path/to/DRRENDER.PAL exports/sprite
 ```
 
 Open `preview.html` from the output directory in a browser. The offline inspector
 shows each exported PNG on a checkerboard, integer zoom, search and reference
-filtering, source names, image dimensions and layout metadata. It does not require
+filtering, source names, image dimensions, named cockpit-layer selection and layout metadata. It does not require
 a web server or network access.
 
 - The destination must be absent or empty. Output is not atomic: an unsupported

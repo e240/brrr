@@ -278,7 +278,12 @@ fn save_manifest(output: &Path, manifest: &Value) -> Result<()> {
 }
 
 pub fn export_cockpit(root: &Path, car: &str, output: &Path, resolution: &str) -> Result<()> {
-    let resolution_dir = child(root, resolution)?;
+    // Some low-resolution releases keep their layout directly in DATA.
+    let resolution_dir = if resolution == "." {
+        root.to_path_buf()
+    } else {
+        child(root, resolution)?
+    };
     let layout = descriptor(&resolution_dir, car)?;
     let (mut manifest, refs) = parse_layout(&fs::read(&layout)?)?;
     manifest["schema_version"] = json!(1);

@@ -36,6 +36,8 @@ a { color:#9ed0be; }
 <aside>
 <h2>Sprite library</h2>
 <input id="search" type="search" placeholder="Filter by name or reference" aria-label="Filter sprites">
+<label for="layer">Cockpit layer</label>
+<select id="layer"><option value="">Choose a named layer</option></select>
 <label for="role">Asset reference</label>
 <select id="role"><option value="">All references</option></select>
 <div id="assets"></div>
@@ -70,6 +72,31 @@ for(const key of [...new Set(images.map(i=>i.reference))].sort()){
   const option = document.createElement("option");
   option.value = key; option.textContent = key; $("role").append(option);
 }
+const layers = [];
+function addLayer(label,ref){
+  if(typeof ref==="string" && images.some(i=>i.reference===ref)) layers.push({label,ref});
+}
+for(const v of manifest.views||[]) addLayer("Cockpit / "+v.direction,v.image);
+for(const g of manifest.gauges||[]) addLayer(g.kind+" / layout "+g.layout+" / "+g.type,g.image);
+for(const [i,g] of (manifest.gear||[]).entries()) addLayer("Gear / layout "+i,g.image);
+for(const h of manifest.hands||[]){
+  addLayer("Hands / frame "+h.index+" / left",h.left?.image);
+  addLayer("Hands / frame "+h.index+" / right",h.right?.image);
+}
+for(const d of manifest.damage||[]) addLayer("Damage / "+d.kind,d.image);
+addLayer("Damage background",manifest.damage_background?.image);
+for(const [index,layer] of layers.entries()){
+  const option=document.createElement("option");
+  option.value=String(index); option.textContent=layer.label; $("layer").append(option);
+}
+$("layer").disabled=layers.length===0;
+$("layer").addEventListener("change",()=>{
+  if($("layer").value==="") return;
+  const layer=layers[Number($("layer").value)];
+  $("search").value=""; $("role").value=layer.ref;
+  selected=images.findIndex(i=>i.reference===layer.ref);
+  render();
+});
 function render(){
   const query = $("search").value.toLowerCase(), role = $("role").value;
   $("assets").replaceChildren();
@@ -97,7 +124,7 @@ function render(){
   $("details").textContent=JSON.stringify(item,null,2);
 }
 $("search").addEventListener("input",render);
-$("role").addEventListener("change",render);
+$("role").addEventListener("change",()=>{ $("layer").value=""; render(); });
 $("zoom").addEventListener("input",render);
 if(images.length) selected=0;
 render();
