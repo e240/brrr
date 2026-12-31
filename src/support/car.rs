@@ -19,8 +19,6 @@ use {
     log::*,
     std::{
         collections::{HashMap, HashSet},
-        fs::File,
-        io::{BufRead, BufReader},
         iter::Iterator,
         path::{Path, PathBuf},
     },
@@ -343,23 +341,21 @@ impl Car {
 
     pub fn load_from(fname: String) -> Result<Car, Error> {
         // Load description file.
-        let description_file_name = path_subst(
-            &Path::new(fname.as_str()),
-            &Path::new("CARS"),
-            Some(String::from("ENC")),
-        );
+        let description_file_name = if Path::new(&fname).is_file()
+            && Path::new(&fname).extension().and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("TXT") || s.eq_ignore_ascii_case("ENC")).unwrap_or(false) {
+            PathBuf::from(&fname)
+        } else {
+            path_subst(Path::new(&fname), Path::new("CARS"), Some(String::from("ENC")))
+        };
         info!("### Opening car {:?}", description_file_name);
-
-        let description_file = File::open(description_file_name)?;
-        let description_file = BufReader::new(description_file);
-
-        let mut input_lines = description_file
-            .lines()
-            .map(|line| line.unwrap())
-            .filter(|line| !line.starts_with("//")) // Skip whole-line comments
-            .filter(|line| !line.is_empty()) // Skip empty lines
-            // Separate in-line comments from data
-            .map(|line| line.split("//").next().unwrap().trim().to_owned());
+        let bytes = std::fs::read(&description_file_name)?;
+        let description = crate::support::descriptor::car_text(&bytes)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "cannot decode supported drivable car descriptor"))?;
+        let mut input_lines = description.lines()
+            .map(|line| line.split("//").next().unwrap_or("").trim())
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned);
 
         let car_name = input_lines.next().unwrap();
         debug!("Car name {}", car_name);

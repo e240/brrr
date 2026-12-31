@@ -14,7 +14,7 @@ The old all-car grid remains available with `cargo run -- --legacy-viewer`.
 
 The exporter reads files you supply on your machine. It does not fetch game data or need an OpenGL display. Keep exports and original game data local; the project does not grant rights to game content.
 
-Build with `cargo build --release`. Run the following from the repository root, substituting paths to your own prepared data (output directory must exist):
+Build with `cargo build --release`. Run the following from the repository root, substituting paths to your own local data (output directory must exist):
 
 ```sh
 mkdir -p exports
@@ -23,8 +23,8 @@ cargo run --release -- --export /path/to/DATA/CARS/EXAMPLE.ENC exports/car.obj
 cargo run --release -- --export-dat /path/to/DATA/MODELS/EXAMPLE.DAT exports/mesh.glb
 ```
 
-- `--export` expects the original loader's **decoded** car descriptor in `DATA/CARS/*.ENC`, with sibling ACTORS, MODELS, MATERIAL, PIXELMAP and REG/PALETTES directories. It uses the highest-detail actor, named meshes, per-face materials and palette-remapped textures. Original encoded TXT files need preparation separately; this command does not decode them.
-- `--export-dat` reads every mesh in the supplied DAT, preserving geometry, UVs and material names but **not resolving external textures or actor placement**. This mode is useful for inspecting individual model files.
+- `--export` accepts a supported car descriptor in `DATA/CARS/*.TXT` or `*.ENC`, with sibling ACTORS, MODELS, MATERIAL, PIXELMAP and REG/PALETTES directories. It uses the highest-detail actor, named meshes, per-face materials and palette-remapped textures. Encoded lines are decoded in memory; source files remain untouched. Legacy vehicle layout limitations remain.
+- `--export-dat` reads every mesh in the supplied DAT, preserving geometry, UVs and material names and attempts to resolve material/pixelmap references when the DAT resides inside DATA/MODELS. Same-stem MAT libraries are preferred; ambiguous materials are left unresolved. Actor placement is not applied in raw mode.
 - GLB is preferred: one binary file with actor nodes, transforms, shared meshes and embedded PNGs. OBJ bakes transforms into positions and writes an MTL and PNG sidecars next to the OBJ. In Blender use File > Import > glTF 2.0 or Wavefront OBJ.
 - Normal data is omitted intentionally because the old mesh parser overwrites shared normals; the importing application can calculate normals. Texture alpha follows the existing palette decoder, not a verified BRender transparency implementation. OBJ does not preserve the actor hierarchy or alpha semantics; GLB uses an approximate nonmetallic material, not original rendering effects. Actor-level material overrides, animation, damage state and tracks are not supported. Existing parser limitations still apply; exact transform semantics and appearance require testing with real local data. Output files may be overwritten.
 - Running without flags starts Asset Studio; use `--legacy-viewer` for the old all-car grid.
@@ -54,13 +54,13 @@ a web server or network access.
 
 - The destination must be absent or empty. Output is not atomic: an unsupported
   image or I/O error can leave a partial directory; use a fresh path when retrying.
-- Cockpit mode expects **decoded** resolution-specific descriptors in
+- Cockpit mode accepts encoded or plaintext resolution-specific descriptors in
   `DATA/<resolution>/CARS` (ENC preferred over TXT when no extension is specified).
   It searches resolution-specific PIXELMAP first, then DATA/PIXELMAP, and uses
   DATA/REG/PALETTES/DRRENDER.PAL. Filename resolution is case-insensitive.
-  Encoded descriptors are rejected; use the Dethrace project's
-  [text decoder](https://github.com/dethrace-labs/dethrace/blob/main/tools/decode_datatxt.py)
-  on a local copy, preserving lines already in plain text. Direct PIX mode needs no descriptor.
+  Encoded lines are decoded in memory using the format documented by the Dethrace project's
+  [text decoder](https://github.com/dethrace-labs/dethrace/blob/main/tools/decode_datatxt.py).
+  If auxiliary layout data is unsupported, the three view images can still be inspected; the manifest reports the omitted metadata. Direct PIX mode needs no descriptor.
 - Output contains numbered RGBA PNGs and cockpit.json: references, dimensions,
   forward/left/right render rectangles, analog/digital instrument parameters,
   gear positions, hand frames, mirror/driver-camera rectangles, damage data
@@ -107,14 +107,18 @@ working desktop portal; path entry is also available for the source folder.
 4. Export using the right-side buttons. GLB/OBJ use save dialogs. PNG packages
    use a parent directory and create a fresh subdirectory automatically.
 
-The geometry viewport is a responsive **untextured CPU preview**, with solid and
-wireframe modes; it is not the original renderer. Large meshes are sampled for
-preview only, while export uses full data. Cockpits are individual image layers,
-not yet a real-time composite. The GUI reports parser failures and keeps slow
-preview/export operations off the UI thread. The old parser's limitations
-(including decoded ENC car descriptions, case-sensitive legacy model paths,
-and unsupported PIX types) remain. Root-level cockpit layout discovery uses a
-plaintext PIX filename heuristic; encoded layouts need preparation first.
+The geometry viewport uses a depth-tested orthographic CPU rasterizer for textured
+faces, with nearest-neighbor repeat sampling, a geometry fallback and wireframe.
+The preview is capped at 800 pixels on its longer axis and large meshes are
+sampled for preview only. Exports use full source geometry. Texture resolution
+for raw meshes searches local MAT/PIX files and DRRENDER.PAL; material ambiguity
+or missing maps may produce flat faces. Raw indexed textures are treated as opaque;
+assembled vehicles use the legacy palette decoder. Blended glass, original lighting,
+material effects, exact game rendering and interactive cockpit compositing are not
+implemented. Cockpits remain individual sprite layers; encoded TXT and ENC
+descriptors are read without writing to the input folder. Parser compatibility with
+all retail variants remains unverified. The GUI reports unresolved textures and
+parser errors, and performs loading/export operations in a worker.
 The standalone sprite mode allows choosing a different palette.
 OBJ export can overwrite existing sidecars in the selected destination.
 

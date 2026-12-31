@@ -29,6 +29,8 @@ use {
 pub mod actor;
 pub mod camera;
 pub mod car;
+pub mod descriptor;
+pub mod local_materials;
 pub mod material;
 pub mod mesh;
 pub mod render_manager;

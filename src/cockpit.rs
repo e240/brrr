@@ -135,17 +135,45 @@ fn gauge(lines: &mut Lines, kind: &str, mode: usize, refs: &mut BTreeSet<String>
 }
 
 fn parse_layout(bytes: &[u8]) -> Result<(Value, BTreeSet<String>)> {
-    let mut lines = Lines::parse(bytes)?;
-    let mut refs = BTreeSet::new();
+    let mut error = None;
+    let candidates = crate::support::descriptor::candidates(bytes);
+    for candidate in &candidates {
+        match parse_layout_plain(candidate) {
+            Ok(doc) => return Ok(doc),
+            Err(e) => if error.is_none() { error = Some(e); },
+        }
+    }
+    // A release-specific gauge or damage row should not hide the independently
+    // readable front/left/right artwork. Preserve the parse failure in metadata.
+    for candidate in &candidates {
+        if let Ok(mut lines) = Lines::parse(candidate) {
+            let mut refs = BTreeSet::new();
+            if let Ok(views) = parse_views(&mut lines, &mut refs) {
+                let warning = error.as_ref().map(|e| e.to_string()).unwrap_or_default();
+                return Ok((json!({"views":views,"warnings":[format!("Only three view images parsed; remaining layout: {}",warning)],
+                    "unparsed_tail":&lines.rows[lines.cursor..]}),refs));
+            }
+        }
+    }
+    Err(error.unwrap_or_else(|| invalid("unreadable cockpit descriptor")))
+}
+fn parse_views(lines: &mut Lines, refs: &mut BTreeSet<String>) -> Result<Vec<Value>> {
     let mut views = Vec::new();
     for direction in ["forward", "left", "right"] {
         let image = lines.next("view image", 1)?;
+        let name = &image[0];
+        if !(name.to_ascii_lowercase().ends_with(".pix") || name.eq_ignore_ascii_case("none")) {
+            return Err(invalid(format!("invalid view image name {:?}", name)));
+        }
         let rect = lines.next("view rectangle", 4)?;
-        views.push(json!({
-            "direction": direction, "image": reference(&image[0], &mut refs),
-            "render_rect": ints(&rect[..4])?
-        }));
+        views.push(json!({"direction":direction,"image":reference(name,refs),"render_rect":ints(&rect[..4])?}));
     }
+    Ok(views)
+}
+fn parse_layout_plain(bytes: &[u8]) -> Result<(Value, BTreeSet<String>)> {
+    let mut lines = Lines::parse(bytes)?;
+    let mut refs = BTreeSet::new();
+    let views = parse_views(&mut lines, &mut refs)?;
     let mut gauges = Vec::new();
     for kind in ["speedometer", "tachometer"] {
         for mode in 0..2 { gauges.push(gauge(&mut lines, kind, mode, &mut refs)?); }
@@ -194,7 +222,9 @@ fn parse_layout(bytes: &[u8]) -> Result<(Value, BTreeSet<String>)> {
 }
 
 fn camera_metadata(bytes: &[u8]) -> Result<Value> {
-    let mut lines = Lines::parse(bytes)?;
+    let decoded = crate::support::descriptor::car_text(bytes)
+        .ok_or_else(|| invalid("could not decode car camera descriptor"))?;
+    let mut lines = Lines::parse(decoded.as_bytes())?;
     lines.next("car name", 1)?;
     let marker = lines.next("drivable marker", 1)?;
     if marker.join(" ") != "START OF DRIVABLE STUFF" {
@@ -345,9 +375,16 @@ d 3 4 t.pix\na 3 4 t2.pix 1 2 3 4 5 6 7\n\
         assert!(!refs.contains("NONE"));
     }
     #[test]
-    fn rejects_encoded_and_short_input() {
+    fn rejects_invalid_and_short_input() {
         assert!(parse_layout(b"@encoded\n").is_err());
         assert!(parse_layout(b"v.pix\n0 0 2 2\n").is_err());
+    }
+    #[test]
+    fn preserves_views_when_auxiliary_layout_is_unknown() {
+        let (doc,refs)=parse_layout(b"a.pix\n0 0 5 5\nb.pix\n0 0 5 5\nc.pix\n0 0 5 5\nunknown\n").unwrap();
+        assert_eq!(doc["views"].as_array().unwrap().len(),3);
+        assert!(refs.contains("A.PIX"));
+        assert!(doc["warnings"][0].as_str().unwrap().contains("Only three"));
     }
     #[test]
     fn sprite_alpha_and_rgb() {

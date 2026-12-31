@@ -59,12 +59,19 @@ fn list(root: &Path, folder: &str, kind: Kind, resolution: &str, extensions: &[&
                 // DATA/CARS normally contains resolution-independent descriptions,
                 // so list a root cockpit only when its first plaintext token looks
                 // like a pixelmap reference. Subdirectory descriptors need no guess.
+                if kind == Kind::Vehicle {
+                    let bytes = match fs::read(&path) { Ok(b) => b, Err(_) => continue };
+                    if crate::support::descriptor::car_text(&bytes).is_none() { continue; }
+                }
                 if kind == Kind::Cockpit && resolution == "." {
                     let bytes = match fs::read(&path) { Ok(b) => b, Err(_) => continue };
-                    let content = String::from_utf8_lossy(&bytes);
-                    let first = content.lines().map(|s| s.split("//").next().unwrap_or("").trim())
-                        .find(|s| !s.is_empty()).unwrap_or("").split_whitespace().next().unwrap_or("");
-                    if !first.to_ascii_lowercase().ends_with(".pix") { continue; }
+                    let cockpit_like = crate::support::descriptor::candidates(&bytes).iter().any(|b| {
+                        let content = String::from_utf8_lossy(b);
+                        let first = content.lines().map(|s| s.split("//").next().unwrap_or("").trim())
+                            .find(|s| !s.is_empty()).unwrap_or("").split_whitespace().next().unwrap_or("");
+                        first.to_ascii_lowercase().ends_with(".pix")
+                    });
+                    if !cockpit_like { continue; }
                 }
                 let label = if resolution == "." { file } else { format!("{}  ·  {}", file, resolution) };
                 assets.push(Asset { kind, path, resolution: resolution.to_owned(), label });
@@ -75,7 +82,7 @@ fn list(root: &Path, folder: &str, kind: Kind, resolution: &str, extensions: &[&
 fn scan(path: &Path) -> Result<(PathBuf, Vec<Asset>), String> {
     let root = data_root(path)?;
     let mut assets = Vec::new();
-    list(&root, "CARS", Kind::Vehicle, ".", &["enc"], &mut assets);
+    list(&root, "CARS", Kind::Vehicle, ".", &["enc","txt"], &mut assets);
     list(&root, "MODELS", Kind::Mesh, ".", &["dat"], &mut assets);
     list(&root, "PIXELMAP", Kind::Sprite, ".", &["pix"], &mut assets);
     list(&root, "CARS", Kind::Cockpit, ".", &["enc", "txt"], &mut assets);
@@ -118,6 +125,7 @@ struct Studio {
     selection: Option<Asset>,
     preview: Option<Preview>,
     texture: Option<egui::TextureHandle>,
+    render_key: Option<[u32;5]>,
     sprite_index: usize,
     yaw: f32,
     pitch: f32,
@@ -133,7 +141,7 @@ impl Default for Studio {
         Self {
             source: String::new(), root: None, palette: None, assets: Vec::new(),
             filter: Kind::Vehicle, query: String::new(), selection: None, preview: None,
-            texture: None, sprite_index: 0, yaw: 0.6, pitch: 0.25, zoom: 1.0,
+            texture: None, render_key: None, sprite_index: 0, yaw: 0.6, pitch: 0.25, zoom: 1.0,
             sprite_zoom: 1.0, wireframe: false, status: "Choose a local DATA folder to begin.".into(),
             last_output: None, job: None,
         }
@@ -153,7 +161,8 @@ impl Studio {
                 self.selection = None;
                 self.preview = None;
                 self.texture = None;
-                self.status = format!("Found {} asset entries. Vehicle mode requires decoded ENC descriptors.", self.assets.len());
+                self.render_key = None;
+                self.status = format!("Found {} asset entries. Encoded TXT/ENC descriptions are read in memory.", self.assets.len());
             }
             Err(e) => self.status = e,
         }
@@ -167,6 +176,7 @@ impl Studio {
         self.selection = Some(asset);
         self.preview = None;
         self.texture = None;
+                self.render_key = None;
         self.sprite_index = 0;
         self.zoom = 1.0;
         self.status = format!("Reading {}…", selected.label);
@@ -286,7 +296,7 @@ fn project(p: [f32;3], center: [f32;3], yaw: f32, pitch: f32) -> [f32;3] {
     let zz = -sy*x + cy*z;
     [xx, cp*y-sp*zz, sp*y+cp*zz]
 }
-fn geometry_view(ui: &mut egui::Ui, g: &export::PreviewGeometry, yaw: &mut f32, pitch: &mut f32, zoom: f32, wireframe: bool) {
+fn geometry_view(ui: &mut egui::Ui, g: &export::PreviewGeometry, yaw: &mut f32, pitch: &mut f32, zoom: f32, wireframe: bool, texture: &mut Option<egui::TextureHandle>, render_key: &mut Option<[u32;5]>) {
     let size = ui.available_size().max(Vec2::new(150.0,150.0));
     let (response,painter) = ui.allocate_painter(size,Sense::drag());
     let rect = response.rect;
@@ -302,6 +312,23 @@ fn geometry_view(ui: &mut egui::Ui, g: &export::PreviewGeometry, yaw: &mut f32, 
         let delta = response.drag_delta();
         *yaw += delta.x*0.009;
         *pitch = (*pitch - delta.y*0.009).clamp(-1.5,1.5);
+    }
+    if !wireframe && !g.textures.is_empty() {
+        let ratio = (800.0 / rect.width().max(rect.height())).min(1.0);
+        let w = (rect.width()*ratio).max(1.0) as usize;
+        let h = (rect.height()*ratio).max(1.0) as usize;
+        let key = [w as u32,h as u32,yaw.to_bits(),pitch.to_bits(),zoom.to_bits()];
+        if *render_key != Some(key) || texture.is_none() {
+            let pixels = crate::preview_render::raster(g,w,h,*yaw,*pitch,zoom);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w,h],&pixels);
+            if let Some(t) = texture.as_mut() { t.set(image,egui::TextureOptions::NEAREST); }
+            else { *texture=Some(ui.ctx().load_texture("model_render",image,egui::TextureOptions::NEAREST)); }
+            *render_key=Some(key);
+        }
+        if let Some(t)=texture.as_ref(){
+            painter.image(t.id(),rect,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);
+        }
+        return;
     }
     let mut center = [0.0;3];
     let mut extent = 0.0_f32;
@@ -420,7 +447,10 @@ impl eframe::App for Studio {
                     ui.label(format!("Meshes: {}",g.mesh_count));
                     ui.label(format!("Triangles: {}",g.triangle_count));
                     ui.label(format!("Preview triangles: {}",g.triangles.len()));
-                    ui.small("Geometry-only inspection. UVs and textures are retained by the exporter.");
+                    ui.label(format!("Resolved textures: {}",g.textures.len()));
+                    ui.label(format!("Textured preview faces: {} / {}",g.texture_ids.iter().filter(|id|id.is_some()).count(),g.triangles.len()));
+                    if g.textures.is_empty() {ui.small("No local material/pixelmap matches. Geometry fallback.");}
+                    else {ui.small("Nearest-neighbor texture preview; unresolved materials use flat color.");}
                 }
                 Some(Preview::Sprites(s)) => {
                     ui.label(format!("Images: {}",s.images.len()));
@@ -438,13 +468,13 @@ impl eframe::App for Studio {
             match &self.preview {
                 Some(Preview::Geometry(g)) => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut self.wireframe,false,"Solid");
+                        ui.selectable_value(&mut self.wireframe,false,if g.textures.is_empty() {"Solid"} else {"Textured"});
                         ui.selectable_value(&mut self.wireframe,true,"Wireframe");
                         ui.add(egui::Slider::new(&mut self.zoom,0.3..=3.0).text("Zoom"));
                         if ui.button("Reset view").clicked() { self.yaw=0.6;self.pitch=0.25;self.zoom=1.0; }
                     });
-                    ui.small("Drag to orbit • untextured, approximate depth-sorted preview");
-                    geometry_view(ui,g,&mut self.yaw,&mut self.pitch,self.zoom,self.wireframe);
+                    ui.small(if !self.wireframe && !g.textures.is_empty() {"Drag to orbit • depth-tested textured inspection"} else {"Drag to orbit • geometry inspection"});
+                    geometry_view(ui,g,&mut self.yaw,&mut self.pitch,self.zoom,self.wireframe,&mut self.texture,&mut self.render_key);
                 }
                 Some(Preview::Sprites(s)) => {
                     let old=self.sprite_index;
@@ -477,7 +507,7 @@ impl eframe::App for Studio {
                     ui.vertical_centered(|ui| {
                         ui.add_space(70.0);
                         ui.heading(if busy {"Reading asset…"} else {"Local asset preview"});
-                        ui.label(if self.root.is_none() {"Open your DATA folder to browse its contents."} else {"Select a vehicle, mesh, cockpit, or sprite in the asset library."});
+                        ui.label(if self.root.is_none() {"Open your DATA folder to browse its contents."} else if self.selection.is_some() && !busy {self.status.as_str()} else {"Select a vehicle, mesh, cockpit, or sprite in the asset library."});
                     });
                 }
             }

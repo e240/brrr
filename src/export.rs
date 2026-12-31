@@ -58,10 +58,11 @@ impl<'a> Node<'a> {
 struct Scene<'a> {
     nodes: Vec<Node<'a>>,
     car: Option<&'a Car>,
+    raw_textures: Option<&'a HashMap<String, PixelMap>>,
 }
 impl<'a> Scene<'a> {
     fn new(name: String, car: Option<&'a Car>) -> Self {
-        Self { nodes: vec![Node::new(name, None, true)], car }
+        Self { nodes: vec![Node::new(name, None, true)], car, raw_textures: None }
     }
     fn add(&mut self, parent: usize, node: Node<'a>) -> usize {
         let index = self.nodes.len();
@@ -109,6 +110,7 @@ impl<'a> Scene<'a> {
         scene
     }
     fn texture(&self, name: &str) -> Option<&'a PixelMap> {
+        if let Some(textures) = self.raw_textures { return textures.get(&name.to_ascii_uppercase()); }
         let car = self.car?;
         let material = car.materials.get(name).or_else(|| {
             car.materials.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
@@ -391,7 +393,10 @@ pub fn run(input: &Path, output: &Path, raw: bool) -> Result<()> {
     };
     if raw {
         let meshes = Mesh::load_from(fname).map_err(|e| invalid(format!("{:?}", e)))?;
-        write(&Scene::raw(&meshes))?;
+        let textures = crate::support::local_materials::resolve(input, &meshes);
+        let mut scene = Scene::raw(&meshes);
+        scene.raw_textures = Some(&textures);
+        write(&scene)?;
     } else {
         let car = Car::load_from(fname).map_err(|e| invalid(format!("{:?}", e)))?;
         write(&Scene::car(&car)?)?;
@@ -461,6 +466,9 @@ mod tests {
 /// Exports still use the full source scene.
 pub struct PreviewGeometry {
     pub triangles: Vec<[[f32; 3]; 3]>,
+    pub uv: Vec<[[f32; 2]; 3]>,
+    pub texture_ids: Vec<Option<usize>>,
+    pub textures: Vec<PixelMap>,
     pub triangle_count: usize,
     pub mesh_count: usize,
     pub bounds: [[f32; 3]; 2],
@@ -470,11 +478,12 @@ fn preview_scene(scene: &Scene) -> Result<PreviewGeometry> {
         .map(|m| m.faces.len()).sum();
     let stride = (triangle_count.saturating_add(11999) / 12000).max(1);
     let mut result = PreviewGeometry {
-        triangles: Vec::new(), triangle_count, mesh_count: 0,
+        triangles: Vec::new(), uv: Vec::new(), texture_ids: Vec::new(), textures: Vec::new(), triangle_count, mesh_count: 0,
         bounds: [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]],
     };
     let mut pending = vec![(0, IDENTITY)];
     let mut face_index = 0usize;
+    let mut texture_ids = HashMap::<String, Option<usize>>::new();
     while let Some((index, parent)) = pending.pop() {
         let node = &scene.nodes[index];
         let world = multiply(parent, node.matrix);
@@ -494,8 +503,22 @@ fn preview_scene(scene: &Scene) -> Result<PreviewGeometry> {
             }
             for face in &mesh.faces {
                 if face_index % stride == 0 {
-                    result.triangles.push([face.v1, face.v2, face.v3]
-                        .map(|i| position(world, mesh.vertices[i as usize].position)));
+                    let indices = [face.v1, face.v2, face.v3];
+                    result.triangles.push(indices.map(|i| position(world, mesh.vertices[i as usize].position)));
+                    result.uv.push(indices.map(|i| {
+                        let v = mesh.vertices[i as usize].tex_coords;
+                        [v[0], 1.0-v[1]]
+                    }));
+                    let material = material_name(mesh, face.material_id);
+                    let id = *texture_ids.entry(material.to_ascii_uppercase()).or_insert_with(|| {
+                        let tex = scene.texture(material)?;
+                        if tex.unit_bytes != 4 || tex.w == 0 || tex.h == 0
+                            || tex.data.len() != usize::from(tex.w)*usize::from(tex.h)*4 { return None; }
+                        let index = result.textures.len();
+                        result.textures.push(tex.clone());
+                        Some(index)
+                    });
+                    result.texture_ids.push(id);
                 }
                 face_index += 1;
             }
@@ -508,7 +531,10 @@ pub fn preview(input: &Path, raw: bool) -> Result<PreviewGeometry> {
     let name = input.to_str().ok_or_else(|| invalid("input path must be UTF-8"))?.to_owned();
     if raw {
         let meshes = Mesh::load_from(name).map_err(|e| invalid(format!("{:?}", e)))?;
-        preview_scene(&Scene::raw(&meshes))
+        let textures = crate::support::local_materials::resolve(input, &meshes);
+        let mut scene = Scene::raw(&meshes);
+        scene.raw_textures = Some(&textures);
+        preview_scene(&scene)
     } else {
         let car = Car::load_from(name).map_err(|e| invalid(format!("{:?}", e)))?;
         preview_scene(&Scene::car(&car)?)
