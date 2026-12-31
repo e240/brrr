@@ -227,6 +227,7 @@ pub const PIXELMAP_FILE_TYPE: u32 = 0x2;
 pub const MATERIAL_FILE_TYPE: u32 = 0x5;
 pub const MESH_FILE_TYPE: u32 = 0xface;
 
+// Legacy name retained for compatibility, not a required value: the field holds model flags.
 pub const MODEL_FILE_SUBTYPE: u16 = 0x3;
 
 #[cfg(test)]

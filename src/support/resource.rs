@@ -95,7 +95,7 @@ impl Chunk {
             }
             support::FILE_NAME_CHUNK => {
                 let subtype = source.read_u16::<BigEndian>()?;
-                trace!("Reading filename entry... (subtype {})", subtype);
+                trace!("Reading legacy model flags {:#06x}", subtype);
                 let name = read_c_string(source)?;
                 trace!("... {}", name);
                 Ok(Chunk::FileName { name, subtype })
@@ -287,7 +287,8 @@ impl Chunk {
                 trace!("Reading map bounding box (or?)...");
                 Ok(Chunk::MapBoundingBox())
             }
-            _ => unimplemented!(), // should not appear here, in general chunk reader is possible
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                format!("unsupported BRender chunk {:#x} ({} bytes)", header.chunk_type, header.size)).into()),
         }
     }
 }

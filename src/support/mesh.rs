@@ -74,7 +74,10 @@ impl Mesh {
             match c {
                 Chunk::FileName { name, subtype } => {
                     m.name = name;
-                    assert!(subtype == support::MODEL_FILE_SUBTYPE);
+                    // Chunk 0x36 is BRender OLD_MODEL_2: a u16 flags field
+                    // followed by the identifier, not a fixed model subtype.
+                    // Source: BRender-v1.3.2 core/v1db/v1dbfile.c.
+                    log::debug!("Model {} flags: {:#06x}", m.name, subtype);
                 }
                 Chunk::VertexList(r) => {
                     m.vertices = r;
@@ -94,10 +97,10 @@ impl Mesh {
                 Chunk::Null() => break,
                 Chunk::FileHeader { file_type } => {
                     if file_type != support::MESH_FILE_TYPE {
-                        panic!("Invalid mesh file type {}", file_type);
+                        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid mesh file type {:#x}", file_type)).into());
                     }
                 }
-                _ => unimplemented!(), // unexpected type here
+                _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("unexpected resource chunk in mesh {:?}", m.name)).into()),
             }
         }
 
@@ -186,6 +189,18 @@ mod tests {
         // assert_eq!(0xbeef, m.v2);
         // assert_eq!(0xcafe, m.v3);
         // assert_eq!(0xbabe, m.flags);
+    }
+
+    #[test]
+    fn model_flags_are_not_a_fixed_subtype() {
+        for flags in [0u16, 1, 3, 0x27, 0xff] {
+            let mut bytes = vec![0,0,0,0x36,0,0,0,7];
+            bytes.extend_from_slice(&flags.to_be_bytes());
+            bytes.extend_from_slice(b"test\0");
+            bytes.extend_from_slice(&[0;8]);
+            let mesh = Mesh::load(&mut Cursor::new(bytes)).unwrap();
+            assert_eq!(mesh.name,"test");
+        }
     }
 
     // test that normals to unit vectors will be the third unit vector

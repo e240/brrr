@@ -237,7 +237,10 @@ impl Studio {
                 self.preview = Some(preview);
                 self.sprite_index = 0;
                 self.update_texture(ctx);
-                self.status = "Preview ready.".into();
+                self.status = match &self.preview {
+                    Some(Preview::Sprites(s)) if !s.views.is_empty() => format!("Cockpit: {}/{} viewing directions available; {} warning(s).",s.views.iter().filter(|v|v.image_index.is_some()).count(),s.views.len(),s.warnings.len()),
+                    _ => "Preview ready.".into(),
+                };
             }
             JobResult::Preview(Err(err)) | JobResult::Export(Err(err)) => self.status = err,
             JobResult::Export(Ok(path)) => {
@@ -457,6 +460,20 @@ impl eframe::App for Studio {
                     if let Some(p)=s.images.get(self.sprite_index) {
                         ui.label(format!("{} × {} px",p.width,p.height));
                     }
+                    if !s.views.is_empty() {
+                        ui.separator();
+                        ui.label("Cockpit directions");
+                        for view in &s.views {
+                            ui.label(format!("{}: {}",view.direction,view.reference.as_deref().unwrap_or("none")));
+                            if view.image_index.is_some(){ ui.small(&view.detail); }
+                            else { ui.colored_label(Color32::from_rgb(240,180,110),&view.detail); }
+                        }
+                    }
+                    if !s.warnings.is_empty() {
+                        ui.collapsing(format!("Warnings ({})",s.warnings.len()),|ui| {
+                            for warning in &s.warnings { ui.small(warning); }
+                        });
+                    }
                     egui::ScrollArea::vertical().show(ui,|ui| { ui.monospace(&s.metadata); });
                 }
                 None => { ui.label("Select an asset to inspect."); }
@@ -478,7 +495,21 @@ impl eframe::App for Studio {
                 }
                 Some(Preview::Sprites(s)) => {
                     let old=self.sprite_index;
-                    egui::ComboBox::from_id_source("sprite").selected_text(s.images.get(old).map(|i| i.label.as_str()).unwrap_or("No image"))
+                    if !s.views.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for direction in ["left","forward","right"] {
+                                if let Some(view)=s.views.iter().find(|v|v.direction==direction) {
+                                    let label=match direction {"left"=>"Look left","right"=>"Look right",_=>"Forward"};
+                                    let response=ui.add_enabled(view.image_index.is_some(),egui::Button::new(label));
+                                    let clicked=response.clicked();
+                                    response.on_hover_text(format!("{}: {}",view.reference.as_deref().unwrap_or("none"),view.detail));
+                                    if clicked { if let Some(index)=view.image_index { self.sprite_index=index; } }
+                                }
+                            }
+                        });
+                        ui.small("Select a viewing direction or inspect individual instrument and hand sprites below.");
+                    }
+                    egui::ComboBox::from_id_source("sprite").selected_text(s.images.get(self.sprite_index).map(|i| i.label.as_str()).unwrap_or("No image"))
                         .show_ui(ui,|ui| {
                             for (index,image) in s.images.iter().enumerate(){ ui.selectable_value(&mut self.sprite_index,index,&image.label); }
                         });

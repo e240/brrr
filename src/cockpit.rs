@@ -4,7 +4,7 @@
 use crate::support::texture::PixelMap;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
@@ -416,8 +416,17 @@ pub struct PreviewSprite {
     pub height: usize,
     pub pixels: Vec<u8>,
 }
+/// One descriptor view, even when several directions share the same PIX.
+pub struct PreviewView {
+    pub direction: String,
+    pub reference: Option<String>,
+    pub image_index: Option<usize>,
+    pub detail: String,
+}
 pub struct PreviewSprites {
     pub images: Vec<PreviewSprite>,
+    pub views: Vec<PreviewView>,
+    pub warnings: Vec<String>,
     pub metadata: String,
 }
 pub fn default_palette(root: &Path) -> Result<PathBuf> {
@@ -442,7 +451,20 @@ pub fn preview_pix(input: &Path, palette: &Path) -> Result<PreviewSprites> {
     let mut images = Vec::new();
     let mut bytes = 0usize;
     preview_maps(input, &input.file_name().unwrap_or_default().to_string_lossy(), &palettes[0], &mut images, &mut bytes)?;
-    Ok(PreviewSprites { images, metadata: "Indexed sprite inspection; palette index 0 is transparent.".into() })
+    Ok(PreviewSprites { images, views: Vec::new(), warnings: Vec::new(), metadata: "Indexed sprite inspection; palette index 0 is transparent.".into() })
+}
+// Direction records are independent from deduplicated images. A shared
+// filename is a valid alias, not a missing side view.
+fn view_records(doc: &Value, loaded: &BTreeMap<String, (Option<usize>, String)>) -> Vec<PreviewView> {
+    doc["views"].as_array().into_iter().flatten().map(|v| {
+        let direction = v["direction"].as_str().unwrap_or("view").to_owned();
+        let reference = v["image"].as_str().map(str::to_owned);
+        let (image_index,detail) = match &reference {
+            Some(key) => loaded.get(key).cloned().unwrap_or((None,"Reference was not loaded".into())),
+            None => (None,"No image specified by the descriptor".into()),
+        };
+        PreviewView {direction,reference,image_index,detail}
+    }).collect()
 }
 pub fn preview_cockpit(root: &Path, car: &str, resolution: &str) -> Result<PreviewSprites> {
     let dir = if resolution == "." { root.to_path_buf() } else { child(root, resolution)? };
@@ -450,11 +472,15 @@ pub fn preview_cockpit(root: &Path, car: &str, resolution: &str) -> Result<Previ
     let (mut doc, mut refs) = parse_layout(&fs::read(layout)?)?;
     let palettes = pixelmaps(&default_palette(root)?)?;
     let mut ordered = Vec::<(String, String)>::new();
-    // Put the named views before auxiliary artwork.
+    // Prioritize directional artwork. Keep aliases in the separate view records.
     if let Some(views) = doc["views"].as_array() {
         for v in views {
             if let Some(key) = v["image"].as_str() {
-                if refs.remove(key) { ordered.push((key.to_owned(), format!("{} / {}", v["direction"].as_str().unwrap_or("view"), key))); }
+                if refs.remove(key) {
+                    let directions: Vec<&str> = views.iter().filter(|item|item["image"].as_str()==Some(key))
+                        .filter_map(|item|item["direction"].as_str()).collect();
+                    ordered.push((key.to_owned(), format!("{} / {}", directions.join(" + "), key)));
+                }
             }
         }
     }
@@ -462,12 +488,55 @@ pub fn preview_cockpit(root: &Path, car: &str, resolution: &str) -> Result<Previ
     let mut images = Vec::new();
     let mut bytes = 0usize;
     let mut issues = Vec::new();
+    let mut loaded = BTreeMap::new();
     for (key, label) in ordered {
-        if let Err(e) = find_pixelmap(root, &dir, &key).and_then(|p| preview_maps(&p, &label, &palettes[0], &mut images, &mut bytes)) {
-            issues.push(format!("{}: {}", key, e));
-        }
+        let first = images.len();
+        // Do not let an unsupported auxiliary PIX panic erase other loaded views.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let path = find_pixelmap(root, &dir, &key)?;
+            preview_maps(&path, &label, &palettes[0], &mut images, &mut bytes)
+        })).unwrap_or_else(|_| Err(invalid("legacy pixelmap parser rejected this file")));
+        let index = if images.len()>first {Some(first)} else {None};
+        let detail = match result {
+            Ok(()) if index.is_some() => format!("{} image(s) loaded",images.len()-first),
+            Ok(()) => "File contained no usable images".into(),
+            Err(e) => {
+                issues.push(format!("{}: {}", key, e));
+                format!("{}",e)
+            }
+        };
+        loaded.insert(key,(index,detail));
     }
+    let views = view_records(&doc,&loaded);
     if images.is_empty() { return Err(invalid(format!("no previewable sprites: {}", issues.join("; ")))); }
+    let mut warnings: Vec<String> = doc["warnings"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    warnings.extend(issues.iter().cloned());
     doc["preview_warnings"] = json!(issues);
-    Ok(PreviewSprites { images, metadata: serde_json::to_string_pretty(&doc)? })
+    doc["view_status"] = json!(views.iter().map(|v| json!({"direction":v.direction,"reference":v.reference,"image_index":v.image_index,"detail":v.detail})).collect::<Vec<_>>());
+    Ok(PreviewSprites { images, views, warnings, metadata: serde_json::to_string_pretty(&doc)? })
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    #[test]
+    fn aliases_and_missing_views_are_distinguished() {
+        let doc = json!({"views":[{"direction":"forward","image":"A.PIX"},{"direction":"left","image":"A.PIX"},{"direction":"right","image":null}]});
+        let loaded = BTreeMap::from([("A.PIX".to_owned(),(Some(0),"loaded".to_owned()))]);
+        let views=view_records(&doc,&loaded);
+        assert_eq!(views.len(),3);
+        assert_eq!(views[0].image_index,Some(0));
+        assert_eq!(views[1].image_index,Some(0));
+        assert_eq!(views[2].image_index,None);
+        assert!(views[2].detail.contains("No image specified"));
+    }
+    #[test]
+    fn failed_side_reference_reports_reason() {
+        let doc=json!({"views":[{"direction":"left","image":"L.PIX"}]});
+        let loaded=BTreeMap::from([("L.PIX".to_owned(),(None,"missing file".to_owned()))]);
+        let views=view_records(&doc,&loaded);
+        assert_eq!(views[0].reference.as_deref(),Some("L.PIX"));
+        assert_eq!(views[0].image_index,None);
+        assert_eq!(views[0].detail,"missing file");
+    }
 }

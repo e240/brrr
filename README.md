@@ -103,7 +103,7 @@ working desktop portal; path entry is also available for the source folder.
 
 1. Click Open folder and select DATA (or its immediate parent).
 2. Choose Vehicles, Meshes, Cockpits or Sprites and select an entry.
-3. Orbit geometry with the mouse or select a sprite frame at integer zoom.
+3. Orbit geometry with the mouse; for cockpits choose Look left, Forward or Look right, or inspect individual sprite frames at integer zoom. Each direction reports its original reference and why it is unavailable if it could not be loaded. Shared references intentionally open the same sprite.
 4. Export using the right-side buttons. GLB/OBJ use save dialogs. PNG packages
    use a parent directory and create a fresh subdirectory automatically.
 
@@ -116,8 +116,8 @@ or missing maps may produce flat faces. Raw indexed textures are treated as opaq
 assembled vehicles use the legacy palette decoder. Blended glass, original lighting,
 material effects, exact game rendering and interactive cockpit compositing are not
 implemented. Cockpits remain individual sprite layers; encoded TXT and ENC
-descriptors are read without writing to the input folder. Parser compatibility with
-all retail variants remains unverified. The GUI reports unresolved textures and
+descriptors are read without writing to the input folder. The legacy model record accepts BRender flags rather than requiring the constant 3. Parser compatibility with
+all retail variants remains unverified; unsupported chunks report their ID and size. The GUI reports unresolved textures and
 parser errors, and performs loading/export operations in a worker.
 The standalone sprite mode allows choosing a different palette.
 OBJ export can overwrite existing sidecars in the selected destination.
